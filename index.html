@@ -2115,9 +2115,14 @@ canvas.layer { width: 100%; height: 100%; }
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
     if (S.ui.operator) S.ui.operator(() => A.state);
     if (/[?&]auto=0/.test(qs)) return;
+    const toSplash = () => U.Splash.run(A.stage, { onInfo: () => U.preflight(A.stage, () => {}) }).then(() => A.newGame());
+    if (/[?&](reset|nuova)=1/.test(qs)) {
+      try { G.localStorage.removeItem('solon.prova.state'); } catch (e) { /* niente */ }
+      try { G.history.replaceState(null, '', G.location.pathname); } catch (e) { /* niente */ }
+      U.preflight(A.stage, toSplash); return;
+    }
     const pf = S.prefs.get();
     if (pf.adult && pf.consent && A.resume()) return;
-    const toSplash = () => U.Splash.run(A.stage, { onInfo: () => U.preflight(A.stage, () => {}) }).then(() => A.newGame());
     if (pf.adult && pf.consent) toSplash(); else U.preflight(A.stage, toSplash);
   };
   if (typeof document !== 'undefined') {
