@@ -1857,7 +1857,7 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
 // ambiente nave procedurale differenziato stanza per stanza + modulazione continua sui Lumen (0 KB).
 (function (G) {
   const S = G.SOLON; const U = S.ui = S.ui || {};
-  const MUTE_KEY = 'solon.prova.audio.muted';
+  const MUTE_KEY = 'solon.audio.muted';
 
   // Profili acustici stanza per stanza (frequenza sub-ronzio, guadagno scafo, aria, filtro aria, filtro scafo, CRT, bus)
   const ROOM_PROFILES = {
@@ -2327,7 +2327,8 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
     FLASHES,
     TOTAL_MS,
     THERMAL_PALETTES,
-    run(stage) {
+    run(stage, opts) {
+      const fromUserGesture = !!(opts && opts.fromGesture);
       return new Promise((resolve) => {
         const root = U.el('div', 'layer intro', null, stage);
         root.id = 'intro';
@@ -2503,10 +2504,11 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
         }
 
         gateBtn.onclick = (e) => { e.stopPropagation(); attemptStart(true); };
+        root.onclick = () => { if (!running && !finished && !gateBtn.classList.contains('hidden')) attemptStart(true); };
         skipBtn.onclick = (e) => { e.stopPropagation(); finish(); };
         G.addEventListener('keydown', onKey);
 
-        attemptStart(false);
+        attemptStart(fromUserGesture);
       });
     }
   };
@@ -2805,15 +2807,48 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
   const S = G.SOLON; const U = S.ui;
   const KEY = 'solon.prova.prefs';
   const STATE_KEY = 'solon.prova.state';
+  const PREF_VERSION = 52;
+  const VALID_PHASES = ['name', 'profile', 'seal', 'ship', 'camera', 'final'];
+  function isValidState(st) {
+    if (!st || typeof st !== 'object') return false;
+    if (!VALID_PHASES.includes(st.phase)) return false;
+    if (!st.profile || typeof st.profile !== 'object') return false;
+    if (!st.flags || typeof st.flags !== 'object') return false;
+    if (!st.curves || typeof st.curves !== 'object') return false;
+    if (!st.seal || typeof st.seal !== 'object') return false;
+    if (!st.camera || typeof st.camera !== 'object') return false;
+    if (typeof st.lumen !== 'number' || !isFinite(st.lumen)) return false;
+    if (st.phase === 'ship') {
+      const rooms = S.data && S.data().scenes && S.data().scenes.rooms;
+      if (!st.room || !rooms || !rooms[st.room]) return false;
+    }
+    if (st.phase === 'camera' && !st.camera.step) return false;
+    return true;
+  }
   const ST = S.store = {
     KEY: STATE_KEY,
-    load() { try { return JSON.parse(G.localStorage.getItem(ST.KEY) || 'null'); } catch (e) { return null; } },
+    isValid: isValidState,
+    load() {
+      try {
+        const raw = G.localStorage.getItem(ST.KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!isValidState(parsed)) { ST.clear(); return null; }
+        return parsed;
+      } catch (e) { ST.clear(); return null; }
+    },
     save(st) { try { if (st && st.phase !== 'final') G.localStorage.setItem(ST.KEY, S.serialize(st)); else G.localStorage.removeItem(ST.KEY); } catch (e) { /* niente */ } },
     clear() { try { G.localStorage.removeItem(ST.KEY); } catch (e) { /* niente */ } }
   };
   const P = S.prefs = {
     KEY,
-    get() { try { return JSON.parse(G.localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; } },
+    VERSION: PREF_VERSION,
+    get() {
+      try {
+        const parsed = JSON.parse(G.localStorage.getItem(KEY) || '{}');
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch (e) { return {}; }
+    },
     set(o) { try { G.localStorage.setItem(KEY, JSON.stringify(Object.assign(P.get(), o))); } catch (e) { /* niente */ } },
     clearAll() {
       try {
@@ -2947,7 +2982,7 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
       if (!ac.checked || !cc.checked) { msg.textContent = 'Serve la conferma di età e il consenso.'; return; }
       if (S.audio) S.audio.unlock();
       draftKeys[activeProv] = keyIn.value;
-      P.set({ adult: true, consent: true, mode: r2.checked ? 'model' : 'offline', provider: activeProv });
+      P.set({ adult: true, consent: true, mode: r2.checked ? 'model' : 'offline', provider: activeProv, v: PREF_VERSION });
       try {
         const po = getProvObj(activeProv);
         const val = (draftKeys[activeProv] || '').trim();
@@ -3139,13 +3174,26 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
     return A.queue;
   };
   A.resume = function () {
-    const st = S.store ? S.store.load() : null;
-    if (!st || st.phase === 'final') return false;
-    A.state = st; A.history = { e: [], c: [] };
-    if (['ship', 'camera'].includes(st.phase)) { buildShip(); if (st.phase === 'camera') { setRoom('camera'); steps({ step: st.camera.step, long: st.camera.long }); } clioLine(st.lastShown || ''); }
-    else { buildTerminal(); clioLine(st.lastShown || S.data().lines.name); }
-    armResumeAudio();
-    A.input.focus(); return true;
+    try {
+      const st = S.store ? S.store.load() : null;
+      if (!st || st.phase === 'final') return false;
+      A.state = st; A.history = { e: [], c: [] };
+      if (['ship', 'camera'].includes(st.phase)) {
+        buildShip();
+        if (st.phase === 'camera') { setRoom('camera'); steps({ step: st.camera.step, long: st.camera.long }); }
+        clioLine(st.lastShown || '');
+      } else {
+        buildTerminal();
+        clioLine(st.lastShown || S.data().lines.name);
+      }
+      armResumeAudio();
+      if (A.input) A.input.focus();
+      return true;
+    } catch (e) {
+      A.state = null;
+      if (S.store) S.store.clear();
+      return false;
+    }
   };
   A.start = function () {
     const appHost = document.getElementById('app');
@@ -3155,17 +3203,23 @@ window.__SOLON_AUDIO__={introFolk:"SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYxLjcuMTAzA
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
     if (S.ui.operator) S.ui.operator(() => A.state);
     if (/[?&]auto=0/.test(qs)) return;
-    const toIntro = () =>
-      (U.Intro ? U.Intro.run(A.stage) : U.Splash.run(A.stage, { onInfo: () => U.preflight(A.stage, () => {}) }))
+    const toIntro = (opts) =>
+      (U.Intro ? U.Intro.run(A.stage, opts) : U.Splash.run(A.stage, { onInfo: () => U.preflight(A.stage, () => {}) }))
         .then(() => A.newGame());
     if (/[?&](reset|nuova)=1/.test(qs)) {
       if (S.store) S.store.clear();
       try { G.history.replaceState(null, '', G.location.pathname); } catch (e) { /* niente */ }
-      U.preflight(A.stage, toIntro); return;
+      U.preflight(A.stage, () => toIntro({ fromGesture: true })); return;
     }
     const pf = S.prefs.get();
-    if (pf.adult && pf.consent && A.resume()) return;
-    if (pf.adult && pf.consent) toIntro(); else U.preflight(A.stage, toIntro);
+    const prefVer = S.prefs.VERSION || 0;
+    const prefCurrent = !prefVer || pf.v === prefVer;
+    if (pf.adult && pf.consent && prefCurrent && A.resume()) return;
+    if (pf.adult && pf.consent && prefCurrent) toIntro({ fromGesture: false });
+    else {
+      if (!prefCurrent && S.store) S.store.clear();
+      U.preflight(A.stage, () => toIntro({ fromGesture: true }));
+    }
   };
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', A.start); else A.start();
